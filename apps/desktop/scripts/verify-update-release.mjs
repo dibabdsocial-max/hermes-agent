@@ -1,14 +1,19 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import zlib from 'node:zlib'
+
+import { blake2b } from '@noble/hashes/blake2.js'
 
 const require = createRequire(import.meta.url)
 const {
   verifySignature: verifyRuntimeUpdateSignature
 } = require('electron-updater/out/windowsExecutableCodeSignatureVerifier.js')
+const { getPath7za } = require('app-builder-lib/out/toolsets/7zip.js')
 
 function yamlScalar(value) {
   const trimmed = value.trim()
@@ -112,6 +117,217 @@ function sha512Base64(filePath) {
   return hash.digest('base64')
 }
 
+export function readAndValidateBlockmap(blockmapPath, installerPath) {
+  const resolvedInstaller = path.resolve(installerPath)
+  const installerSize = fs.statSync(resolvedInstaller).size
+  let blockmap
+
+  try {
+    blockmap = JSON.parse(zlib.gunzipSync(fs.readFileSync(blockmapPath)).toString('utf8'))
+  } catch (error) {
+    throw new Error(`blockmap is invalid gzip or JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  if (!blockmap || typeof blockmap !== 'object' || blockmap.version !== '2') {
+    throw new Error('blockmap is invalid: expected version 2')
+  }
+  if (!Array.isArray(blockmap.files) || blockmap.files.length !== 1) {
+    throw new Error('blockmap is invalid: expected exactly one installer file')
+  }
+
+  const file = blockmap.files[0]
+
+  if (!file || typeof file !== 'object' || file.name !== 'file' || file.offset !== 0) {
+    throw new Error('blockmap is invalid: expected the installer file at offset 0')
+  }
+  if (!Array.isArray(file.checksums) || !Array.isArray(file.sizes) || file.sizes.length === 0) {
+    throw new Error('blockmap is invalid: missing chunk checksums or sizes')
+  }
+  if (file.checksums.length !== file.sizes.length) {
+    throw new Error('blockmap is invalid: chunk checksum and size counts differ')
+  }
+
+  let coveredBytes = 0
+  const installerDescriptor = fs.openSync(resolvedInstaller, 'r')
+
+  try {
+    for (let index = 0; index < file.sizes.length; index += 1) {
+      const chunkSize = file.sizes[index]
+      const checksum = file.checksums[index]
+
+      if (!Number.isSafeInteger(chunkSize) || chunkSize < 1 || chunkSize > 32 * 1024) {
+        throw new Error(`blockmap is invalid: chunk ${index} has an invalid size`)
+      }
+      if (
+        typeof checksum !== 'string' ||
+        Buffer.from(checksum, 'base64').length !== 18 ||
+        Buffer.from(checksum, 'base64').toString('base64') !== checksum
+      ) {
+        throw new Error(`blockmap is invalid: chunk ${index} has an invalid checksum`)
+      }
+
+      const chunk = Buffer.allocUnsafe(chunkSize)
+      let bytesRead = 0
+
+      while (bytesRead < chunkSize) {
+        const read = fs.readSync(installerDescriptor, chunk, bytesRead, chunkSize - bytesRead, coveredBytes + bytesRead)
+
+        if (read === 0) {
+          throw new Error(`blockmap chunk sizes exceed installer size at chunk ${index}`)
+        }
+
+        bytesRead += read
+      }
+
+      const actualChecksum = Buffer.from(blake2b(chunk, { dkLen: 18 }))
+      const expectedChecksum = Buffer.from(checksum, 'base64')
+
+      if (!crypto.timingSafeEqual(actualChecksum, expectedChecksum)) {
+        throw new Error(`blockmap chunk ${index} checksum does not match installer bytes`)
+      }
+
+      coveredBytes += chunkSize
+    }
+  } finally {
+    fs.closeSync(installerDescriptor)
+  }
+
+  if (!Number.isSafeInteger(coveredBytes) || coveredBytes !== installerSize) {
+    throw new Error(`blockmap chunk sizes cover ${coveredBytes} bytes, not installer size ${installerSize}`)
+  }
+
+  return { chunkCount: file.sizes.length, coveredBytes, version: blockmap.version }
+}
+
+export function inspectWindowsVersion(filePath) {
+  if (process.platform !== 'win32') {
+    throw new Error('Windows executable version resources can only be verified on Windows')
+  }
+
+  const escapedPath = path.resolve(filePath).replaceAll("'", "''")
+  const command = [
+    `$versionInfo = (Get-Item -LiteralPath '${escapedPath}').VersionInfo`,
+    '[pscustomobject]@{ ProductVersion = $versionInfo.ProductVersion; FileVersion = $versionInfo.FileVersion } | ConvertTo-Json -Compress'
+  ].join('; ')
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    windowsHide: true
+  })
+
+  if (result.error) {
+    throw new Error(`Windows version inspection could not start: ${result.error.message}`)
+  }
+  if (result.status !== 0) {
+    throw new Error(`Windows version inspection failed: ${result.stderr.trim() || `exit ${result.status}`}`)
+  }
+
+  try {
+    const parsed = JSON.parse(result.stdout.trim())
+
+    return {
+      fileVersion: typeof parsed.FileVersion === 'string' ? parsed.FileVersion.trim() : '',
+      productVersion: typeof parsed.ProductVersion === 'string' ? parsed.ProductVersion.trim() : ''
+    }
+  } catch (error) {
+    throw new Error(
+      `Windows version inspection returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+}
+
+export async function extractNsisExecutable(installerPath, executableName) {
+  if (!executableName || path.basename(executableName) !== executableName) {
+    throw new Error(`invalid packaged executable name: ${JSON.stringify(executableName)}`)
+  }
+
+  const extractionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-nsis-build-binding-'))
+
+  try {
+    const sevenZip = await getPath7za()
+    const result = spawnSync(
+      sevenZip,
+      ['x', '-bd', '-y', `-o${extractionRoot}`, path.resolve(installerPath), executableName],
+      { encoding: 'utf8', windowsHide: true }
+    )
+
+    if (result.error) {
+      throw new Error(`NSIS payload extraction could not start: ${result.error.message}`)
+    }
+    if (result.status !== 0) {
+      throw new Error(
+        `NSIS payload extraction failed: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.status}`}`
+      )
+    }
+
+    const executablePath = path.join(extractionRoot, executableName)
+
+    if (!fs.existsSync(executablePath) || !fs.statSync(executablePath).isFile()) {
+      throw new Error(`NSIS payload does not contain ${executableName}`)
+    }
+
+    return {
+      cleanup() {
+        fs.rmSync(extractionRoot, { force: true, recursive: true })
+      },
+      executablePath
+    }
+  } catch (error) {
+    fs.rmSync(extractionRoot, { force: true, recursive: true })
+    throw error
+  }
+}
+
+function versionMatchesExpected(actual, expected) {
+  return actual === expected || actual === `${expected}.0`
+}
+
+function requireExpectedVersion(versionInfo, expectedVersion, label) {
+  for (const [field, value] of [
+    ['ProductVersion', versionInfo.productVersion],
+    ['FileVersion', versionInfo.fileVersion]
+  ]) {
+    if (!versionMatchesExpected(value, expectedVersion)) {
+      throw new Error(`${label} ${field} ${value || '(missing)'} does not match expected ${expectedVersion}`)
+    }
+  }
+}
+
+export async function verifyWindowsBuildBinding({
+  expectedVersion,
+  extractInstallerExecutable = extractNsisExecutable,
+  inspectWindowsVersion: inspectVersion = inspectWindowsVersion,
+  installerPath,
+  packagedExecutable
+}) {
+  const resolvedInstaller = path.resolve(installerPath)
+  const resolvedPackagedExecutable = path.resolve(packagedExecutable)
+  const installerVersion = inspectVersion(resolvedInstaller)
+  const packagedVersion = inspectVersion(resolvedPackagedExecutable)
+
+  requireExpectedVersion(installerVersion, expectedVersion, 'installer')
+  requireExpectedVersion(packagedVersion, expectedVersion, 'packaged executable')
+
+  const extraction = await extractInstallerExecutable(resolvedInstaller, path.basename(resolvedPackagedExecutable))
+
+  try {
+    const payloadSha512 = sha512Base64(extraction.executablePath)
+    const packagedExecutableSha512 = sha512Base64(resolvedPackagedExecutable)
+
+    if (payloadSha512 !== packagedExecutableSha512) {
+      throw new Error('installer payload executable does not match the packaged executable')
+    }
+
+    return {
+      fileVersion: packagedVersion.fileVersion,
+      packagedExecutableSha512,
+      payloadMatchesPackagedExecutable: true,
+      productVersion: packagedVersion.productVersion
+    }
+  } finally {
+    extraction.cleanup()
+  }
+}
+
 function verifyAuthenticode(filePath, label) {
   if (process.platform !== 'win32') {
     throw new Error('--require-signature can only be verified on Windows')
@@ -185,6 +401,8 @@ export async function verifyUpdateRelease({
     throw new Error('installer SHA-512 mismatch')
   }
 
+  const blockmap = readAndValidateBlockmap(blockmapPath, installerPath)
+
   if (requireSignature && !packagedExecutable) {
     throw new Error('--require-signature requires a packaged executable')
   }
@@ -212,9 +430,10 @@ export async function verifyUpdateRelease({
 
   let packagedExecutableName = null
   let packagedExecutableSignature = 'not-requested'
+  let resolvedPackagedExecutable = null
 
   if (packagedExecutable) {
-    const resolvedPackagedExecutable = path.resolve(packagedExecutable)
+    resolvedPackagedExecutable = path.resolve(packagedExecutable)
 
     if (!fs.existsSync(resolvedPackagedExecutable)) {
       throw new Error(`missing packaged executable: ${resolvedPackagedExecutable}`)
@@ -226,8 +445,19 @@ export async function verifyUpdateRelease({
       : 'not-required'
   }
 
+  const buildBinding = requireSignature
+    ? await verifyWindowsBuildBinding({
+        expectedVersion,
+        installerPath,
+        packagedExecutable: resolvedPackagedExecutable
+      })
+    : null
+
   return {
     blockmap: path.basename(blockmapPath),
+    blockmapChunks: blockmap.chunkCount,
+    blockmapVersion: blockmap.version,
+    buildBinding,
     installer: metadata.installerPath,
     installerBytes: actualSize,
     latest: path.basename(latestPath),

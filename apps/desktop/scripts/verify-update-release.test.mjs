@@ -3,10 +3,12 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 
+import { blake2b } from '@noble/hashes/blake2.js'
 import { afterEach, describe, test } from 'vitest'
 
-import { readPackagedPublisherNames, verifyUpdateRelease } from './verify-update-release.mjs'
+import { readPackagedPublisherNames, verifyUpdateRelease, verifyWindowsBuildBinding } from './verify-update-release.mjs'
 
 const tempDirs = []
 
@@ -20,7 +22,24 @@ function makeFixture() {
   const sha512 = crypto.createHash('sha512').update(installer).digest('base64')
 
   fs.writeFileSync(path.join(releaseDir, installerName), installer)
-  fs.writeFileSync(path.join(releaseDir, `${installerName}.blockmap`), '{}')
+  fs.writeFileSync(
+    path.join(releaseDir, `${installerName}.blockmap`),
+    zlib.gzipSync(
+      Buffer.from(
+        JSON.stringify({
+          files: [
+            {
+              checksums: [Buffer.from(blake2b(installer, { dkLen: 18 })).toString('base64')],
+              name: 'file',
+              offset: 0,
+              sizes: [installer.length]
+            }
+          ],
+          version: '2'
+        })
+      )
+    )
+  )
   fs.writeFileSync(
     path.join(releaseDir, 'latest.yml'),
     [
@@ -37,6 +56,23 @@ function makeFixture() {
   )
 
   return { installerName, releaseDir, version }
+}
+
+function makeBuildBindingFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-update-binding-'))
+  tempDirs.push(root)
+
+  const installerPath = path.join(root, 'Hermes-1.2.3-win-x64.exe')
+  const packagedExecutable = path.join(root, 'win-unpacked', 'Hermes.exe')
+  const payloadExecutable = path.join(root, 'payload', 'Hermes.exe')
+
+  fs.mkdirSync(path.dirname(packagedExecutable), { recursive: true })
+  fs.mkdirSync(path.dirname(payloadExecutable), { recursive: true })
+  fs.writeFileSync(installerPath, 'nsis-installer')
+  fs.writeFileSync(packagedExecutable, 'same-packaged-executable')
+  fs.writeFileSync(payloadExecutable, 'same-packaged-executable')
+
+  return { installerPath, packagedExecutable, payloadExecutable }
 }
 
 afterEach(() => {
@@ -84,6 +120,72 @@ describe('update release verification', () => {
     await assert.rejects(
       verifyUpdateRelease({ expectedVersion: fixture.version, releaseDir: fixture.releaseDir }),
       /missing blockmap/
+    )
+  })
+
+  test('rejects a malformed differential blockmap', async () => {
+    const fixture = makeFixture()
+    fs.writeFileSync(path.join(fixture.releaseDir, `${fixture.installerName}.blockmap`), 'not-a-gzip-blockmap')
+
+    await assert.rejects(
+      verifyUpdateRelease({ expectedVersion: fixture.version, releaseDir: fixture.releaseDir }),
+      /blockmap.*(?:parse|gzip|invalid)/i
+    )
+  })
+
+  test('rejects a blockmap whose chunks do not cover the installer bytes', async () => {
+    const fixture = makeFixture()
+    const installer = fs.readFileSync(path.join(fixture.releaseDir, fixture.installerName))
+    fs.writeFileSync(
+      path.join(fixture.releaseDir, `${fixture.installerName}.blockmap`),
+      zlib.gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            files: [
+              {
+                checksums: [Buffer.from(blake2b(installer.subarray(0, 1), { dkLen: 18 })).toString('base64')],
+                name: 'file',
+                offset: 0,
+                sizes: [1]
+              }
+            ],
+            version: '2'
+          })
+        )
+      )
+    )
+
+    await assert.rejects(
+      verifyUpdateRelease({ expectedVersion: fixture.version, releaseDir: fixture.releaseDir }),
+      /blockmap chunk sizes.*installer/i
+    )
+  })
+
+  test('rejects a blockmap checksum that does not match the installer bytes', async () => {
+    const fixture = makeFixture()
+    const installerSize = fs.statSync(path.join(fixture.releaseDir, fixture.installerName)).size
+    fs.writeFileSync(
+      path.join(fixture.releaseDir, `${fixture.installerName}.blockmap`),
+      zlib.gzipSync(
+        Buffer.from(
+          JSON.stringify({
+            files: [
+              {
+                checksums: [Buffer.alloc(18, 0).toString('base64')],
+                name: 'file',
+                offset: 0,
+                sizes: [installerSize]
+              }
+            ],
+            version: '2'
+          })
+        )
+      )
+    )
+
+    await assert.rejects(
+      verifyUpdateRelease({ expectedVersion: fixture.version, releaseDir: fixture.releaseDir }),
+      /blockmap chunk 0 checksum does not match installer bytes/i
     )
   })
 
@@ -156,6 +258,69 @@ describe('update release verification', () => {
     await assert.rejects(
       verifyUpdateRelease({ expectedVersion: fixture.version, releaseDir: fixture.releaseDir }),
       /must be a plain filename/
+    )
+  })
+
+  test('binds installer and packaged executable versions to one extracted NSIS payload', async () => {
+    const fixture = makeBuildBindingFixture()
+    const inspected = []
+    const result = await verifyWindowsBuildBinding({
+      expectedVersion: '1.2.3',
+      extractInstallerExecutable: async () => ({
+        cleanup() {},
+        executablePath: fixture.payloadExecutable
+      }),
+      inspectWindowsVersion: filePath => {
+        inspected.push(filePath)
+
+        return { fileVersion: '1.2.3', productVersion: '1.2.3' }
+      },
+      installerPath: fixture.installerPath,
+      packagedExecutable: fixture.packagedExecutable
+    })
+
+    assert.deepEqual(inspected, [fixture.installerPath, fixture.packagedExecutable])
+    assert.equal(result.payloadMatchesPackagedExecutable, true)
+    assert.equal(result.productVersion, '1.2.3')
+  })
+
+  test('rejects release artifacts whose Windows version resources drift', async () => {
+    const fixture = makeBuildBindingFixture()
+
+    await assert.rejects(
+      verifyWindowsBuildBinding({
+        expectedVersion: '1.2.3',
+        extractInstallerExecutable: async () => ({
+          cleanup() {},
+          executablePath: fixture.payloadExecutable
+        }),
+        inspectWindowsVersion: filePath =>
+          filePath === fixture.installerPath
+            ? { fileVersion: '1.2.2', productVersion: '1.2.2' }
+            : { fileVersion: '1.2.3', productVersion: '1.2.3' },
+        installerPath: fixture.installerPath,
+        packagedExecutable: fixture.packagedExecutable
+      }),
+      /installer ProductVersion 1\.2\.2 does not match expected 1\.2\.3/
+    )
+  })
+
+  test('rejects a separately packaged executable from a different installer build', async () => {
+    const fixture = makeBuildBindingFixture()
+    fs.writeFileSync(fixture.payloadExecutable, 'different-installer-payload')
+
+    await assert.rejects(
+      verifyWindowsBuildBinding({
+        expectedVersion: '1.2.3',
+        extractInstallerExecutable: async () => ({
+          cleanup() {},
+          executablePath: fixture.payloadExecutable
+        }),
+        inspectWindowsVersion: () => ({ fileVersion: '1.2.3', productVersion: '1.2.3' }),
+        installerPath: fixture.installerPath,
+        packagedExecutable: fixture.packagedExecutable
+      }),
+      /installer payload executable does not match the packaged executable/
     )
   })
 })

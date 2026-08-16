@@ -39,13 +39,14 @@ export function verifyRemoteReleaseAssets({ excludeNames = [], remoteRelease, st
       return { digest: sha256File(filePath), name: entry.name, size: stat.size }
     })
     .sort((left, right) => left.name.localeCompare(right.name))
+  const localNames = new Set(localAssets.map(asset => asset.name))
   const remoteAssets = remoteRelease.assets
-    .filter(asset => !excluded.has(asset?.name))
+    .filter(asset => localNames.has(asset?.name))
     .sort((left, right) => String(left?.name).localeCompare(String(right?.name)))
 
   if (remoteAssets.length !== localAssets.length) {
     throw new Error(
-      `Remote release asset count ${remoteAssets.length} does not match verified staging count ${localAssets.length}.`
+      `Remote release owned-asset count ${remoteAssets.length} does not match verified staging count ${localAssets.length}.`
     )
   }
 

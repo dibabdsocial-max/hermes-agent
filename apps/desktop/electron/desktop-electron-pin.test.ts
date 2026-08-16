@@ -139,7 +139,34 @@ test('Windows release gates fail immediately when any native command fails', () 
   assert.ok(gateStep, 'missing Windows updater release gate step')
   assert.match(gateStep, /\$ErrorActionPreference = 'Stop'/)
   assert.match(gateStep, /\$PSNativeCommandUseErrorActionPreference = \$true/)
+  assert.match(
+    gateStep,
+    /npm run test:desktop:release/,
+    'the privileged Windows job must run the Windows-safe updater suite'
+  )
   assert.match(gateStep, /npm run build/, 'the application build must finish before signing secrets are exposed')
+})
+
+test('release promotion revalidates the remote tag and draft identity after upload', () => {
+  const workflow = fs.readFileSync(WINDOWS_RELEASE_WORKFLOW, 'utf8')
+
+  const publishStep = workflow.match(
+    / {6}- name: Upload, verify, and atomically promote draft GitHub release[\s\S]*?(?=\n {6}- name:)/
+  )?.[0]
+
+  assert.ok(publishStep, 'missing draft release promotion step')
+
+  const firstIdentityCheck = publishStep.indexOf('verify-release-promotion-identity.mjs')
+  const firstUpload = publishStep.indexOf('gh release upload')
+  const finalIdentityCheck = publishStep.lastIndexOf('verify-release-promotion-identity.mjs')
+  const promotion = publishStep.indexOf('gh release edit')
+
+  assert.ok(firstIdentityCheck >= 0 && firstIdentityCheck < firstUpload, 'release identity must be bound before upload')
+  assert.ok(finalIdentityCheck > firstUpload, 'release identity must be rechecked after uploads')
+  assert.ok(finalIdentityCheck < promotion, 'the final identity check must finish before draft promotion')
+  assert.match(publishStep, /--expected-release-id/)
+  assert.match(publishStep, /--expected-target-commitish/)
+  assert.equal((publishStep.match(/git ls-remote --tags/g) ?? []).length, 2)
 })
 
 test('lockfile resolves the pinned electron', () => {

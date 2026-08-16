@@ -131,7 +131,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           npm run typecheck
           npm run lint
-          npx vitest run --project electron electron/update-health.test.ts electron/managed-updater.test.ts scripts/verify-update-release.test.mjs
+          npm run test:desktop:release
           npm run build
 
       - name: Build signed NSIS update artifacts
@@ -188,7 +188,8 @@ jobs:
           node apps/desktop/scripts/verify-installer-retention.mjs `
             --installer $installerPath `
             --version $env:EXPECTED_VERSION `
-            --install-dir $installDirectory
+            --install-dir $installDirectory `
+            --production-ci
 
       - name: Attest release artifact provenance
         id: provenance
@@ -206,14 +207,14 @@ jobs:
           if (-not (Test-Path -LiteralPath $env:PROVENANCE_BUNDLE -PathType Leaf)) {
             throw 'The provenance action did not return a readable Sigstore bundle.'
           }
-          Copy-Item -LiteralPath $env:PROVENANCE_BUNDLE -Destination (Join-Path $env:STAGING 'provenance.sigstore.json')
+          Copy-Item -LiteralPath $env:PROVENANCE_BUNDLE -Destination (Join-Path $env:STAGING 'desktop-windows-provenance.sigstore.json')
           Get-ChildItem -File $env:STAGING |
-            Where-Object Name -ne 'SHA256SUMS.txt' |
+            Where-Object Name -ne 'desktop-windows-SHA256SUMS.txt' |
             Sort-Object Name |
             ForEach-Object {
               $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
               "$hash  $($_.Name)"
-            } | Set-Content -Encoding ascii (Join-Path $env:STAGING 'SHA256SUMS.txt')
+            } | Set-Content -Encoding ascii (Join-Path $env:STAGING 'desktop-windows-SHA256SUMS.txt')
 
       - name: Upload verified workflow artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -234,10 +235,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft | ConvertFrom-Json
-          if (-not $release.isDraft) {
-            throw "Release $env:RELEASE_TAG must still be a draft. Refusing to mutate a visible release."
-          }
+          $remoteJson = Join-Path $env:RUNNER_TEMP 'hermes-draft-release.json'
+          $remoteTags = Join-Path $env:RUNNER_TEMP 'hermes-release-tag.txt'
+          git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG" "refs/tags/$env:RELEASE_TAG^{}" |
+            Set-Content -LiteralPath $remoteTags -Encoding ascii
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG" |
+            Set-Content -LiteralPath $remoteJson -Encoding utf8
+          $initialIdentityJson = node apps/desktop/scripts/verify-release-promotion-identity.mjs `
+            --release-json $remoteJson `
+            --remote-tags $remoteTags `
+            --expected-sha $env:GITHUB_SHA `
+            --release-tag $env:RELEASE_TAG
+          $initialIdentity = $initialIdentityJson | ConvertFrom-Json
 
           $latestPath = Join-Path $env:STAGING $env:LATEST
           $immutableAssets = @(Get-ChildItem -File $env:STAGING | Where-Object Name -ne $env:LATEST)
@@ -245,7 +254,6 @@ jobs:
             gh release upload $env:RELEASE_TAG $asset.FullName --repo $env:GITHUB_REPOSITORY
           }
 
-          $remoteJson = Join-Path $env:RUNNER_TEMP 'hermes-draft-release.json'
           gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG" |
             Set-Content -LiteralPath $remoteJson -Encoding utf8
           node apps/desktop/scripts/verify-remote-release-assets.mjs `
@@ -255,16 +263,20 @@ jobs:
 
           gh release upload $env:RELEASE_TAG $latestPath --repo $env:GITHUB_REPOSITORY
 
+          git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG" "refs/tags/$env:RELEASE_TAG^{}" |
+            Set-Content -LiteralPath $remoteTags -Encoding ascii
           gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG" |
             Set-Content -LiteralPath $remoteJson -Encoding utf8
           node apps/desktop/scripts/verify-remote-release-assets.mjs `
             --staging $env:STAGING `
             --remote-json $remoteJson
-
-          $verifiedRelease = Get-Content -Raw -LiteralPath $remoteJson | ConvertFrom-Json
-          if (-not $verifiedRelease.draft) {
-            throw "Release $env:RELEASE_TAG stopped being a draft before promotion."
-          }
+          node apps/desktop/scripts/verify-release-promotion-identity.mjs `
+            --release-json $remoteJson `
+            --remote-tags $remoteTags `
+            --expected-sha $env:GITHUB_SHA `
+            --release-tag $env:RELEASE_TAG `
+            --expected-release-id "$($initialIdentity.releaseId)" `
+            --expected-target-commitish "$($initialIdentity.targetCommitish)"
 
           gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false
 

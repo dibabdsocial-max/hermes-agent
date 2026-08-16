@@ -69,19 +69,46 @@ function restoreFiles(paths, snapshot) {
   fs.rmSync(snapshot.root, { force: true, recursive: true })
 }
 
-export function verifyInstallerRetention({ installer, version, appPackageName, installDirectory }) {
+export function resolveRetentionPackageName({ appPackageName, productionCi = false }) {
+  const productionPackageName = packageJson.name
+  const requestedPackageName = appPackageName || productionPackageName
+
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(requestedPackageName)) {
+    throw new Error(`Invalid app package name: ${JSON.stringify(requestedPackageName)}.`)
+  }
+
+  const targetsProductionCache = requestedPackageName.toLowerCase() === productionPackageName.toLowerCase()
+
+  if (productionCi) {
+    if (!targetsProductionCache) {
+      throw new Error(`Production retention mode is bound to package ${productionPackageName}.`)
+    }
+
+    return productionPackageName
+  }
+
+  if (targetsProductionCache) {
+    throw new Error(`Package ${productionPackageName} requires explicit production CI mode.`)
+  }
+
+  return requestedPackageName
+}
+
+export function verifyInstallerRetention({
+  installer,
+  version,
+  appPackageName,
+  installDirectory,
+  productionCi = false
+}) {
   if (process.platform !== 'win32') {
     throw new Error('NSIS installer retention can only be exercised on Windows.')
   }
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Error(`Invalid installer version: ${JSON.stringify(version)}.`)
   }
-  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(appPackageName)) {
-    throw new Error(`Invalid app package name: ${JSON.stringify(appPackageName)}.`)
-  }
-  if (!process.env.GITHUB_ACTIONS && appPackageName === packageJson.name) {
-    throw new Error('Refusing to exercise the production Hermes installer outside GitHub Actions.')
-  }
+
+  const resolvedPackageName = resolveRetentionPackageName({ appPackageName, productionCi })
 
   const installerPath = path.resolve(installer)
   const installPath = path.resolve(installDirectory)
@@ -91,7 +118,7 @@ export function verifyInstallerRetention({ installer, version, appPackageName, i
   assert.ok(fs.statSync(installerPath).isFile(), `Installer does not exist: ${installerPath}`)
   assert.ok(!fs.existsSync(installPath), `Disposable install directory already exists: ${installPath}`)
 
-  const retentionDirectory = path.join(localAppData, `${appPackageName}-rollback`, 'installers')
+  const retentionDirectory = path.join(localAppData, `${resolvedPackageName}-rollback`, 'installers')
   const retainedInstaller = path.join(retentionDirectory, `${version}.exe`)
   const retainedTemp = path.join(retentionDirectory, `${version}.tmp`)
   const retainedBackup = path.join(retentionDirectory, `${version}.bak`)
@@ -136,6 +163,7 @@ export function verifyInstallerRetention({ installer, version, appPackageName, i
 
     return {
       installer: installerPath,
+      packageName: resolvedPackageName,
       retainedInstaller,
       sha512: sha512(retainedInstaller),
       version
@@ -152,17 +180,22 @@ export function verifyInstallerRetention({ installer, version, appPackageName, i
 function main() {
   const installer = readOption('--installer')
   const version = readOption('--version')
-  const appPackageName = readOption('--app-package-name', packageJson.name)
+  const appPackageName = readOption('--app-package-name')
   const installDirectory = readOption('--install-dir')
+  const productionCi = process.argv.includes('--production-ci')
 
   if (!installer || !version || !installDirectory) {
     throw new Error(
-      'Usage: node verify-installer-retention.mjs --installer <path> --version <semver> --install-dir <disposable-path> [--app-package-name <name>]'
+      'Usage: node verify-installer-retention.mjs --installer <path> --version <semver> --install-dir <disposable-path> (--production-ci | --app-package-name <isolated-name>)'
     )
   }
 
   console.log(
-    JSON.stringify(verifyInstallerRetention({ installer, version, appPackageName, installDirectory }), null, 2)
+    JSON.stringify(
+      verifyInstallerRetention({ installer, version, appPackageName, installDirectory, productionCi }),
+      null,
+      2
+    )
   )
 }
 

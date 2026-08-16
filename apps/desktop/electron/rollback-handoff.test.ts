@@ -8,10 +8,12 @@ const mainSource = fs.readFileSync(path.join(__dirname, 'main.ts'), 'utf8')
 describe('managed rollback handoff', () => {
   it('verifies the exact launch copy against the packaged publisher before execution', () => {
     const prepareIndex = mainSource.indexOf('await managedUpdateHealth.prepareRollbackInstaller(decision)')
+
     const publisherIndex = mainSource.indexOf(
       'await managedUpdater.verifyPublisher(prepared.launchPath, MANAGED_UPDATE_PUBLISHERS)',
       prepareIndex
     )
+
     const spawnIndex = mainSource.indexOf('spawn(prepared.launchPath', prepareIndex)
 
     expect(prepareIndex).toBeGreaterThan(-1)

@@ -69,6 +69,28 @@ describe('remote GitHub release asset verification', () => {
     assert.throws(() => verifyRemoteReleaseAssets(data), /missing GitHub SHA-256 digest/)
   })
 
+  test('allows unrelated assets while still verifying every Windows-owned staged filename', () => {
+    const data = fixture()
+    const unrelated = Buffer.from('python-wheel')
+    data.remoteRelease.assets.push({
+      digest: `sha256:${sha256(unrelated)}`,
+      name: 'hermes_agent-1.2.3-py3-none-any.whl',
+      size: unrelated.length
+    })
+
+    assert.deepEqual(verifyRemoteReleaseAssets(data), {
+      assetCount: 2,
+      names: ['Hermes-Setup-1.2.3.exe', 'latest.yml']
+    })
+  })
+
+  test('rejects duplicate remote entries for a staged filename', () => {
+    const data = fixture()
+    data.remoteRelease.assets.push({ ...data.remoteRelease.assets[0] })
+
+    assert.throws(() => verifyRemoteReleaseAssets(data), /owned-asset count 3 does not match verified staging count 2/)
+  })
+
   test('can verify the immutable set before latest.yml is uploaded', () => {
     const data = fixture()
     data.remoteRelease.assets = data.remoteRelease.assets.filter(asset => asset.name !== 'latest.yml')

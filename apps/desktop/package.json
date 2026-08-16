@@ -59,6 +59,7 @@
     "fix": "npm run lint:fix && npm run fmt",
     "test:ui": "vitest run --project ui",
     "test:desktop:platforms": "vitest run --project electron",
+    "test:desktop:release": "vitest run --project electron electron/desktop-electron-pin.test.ts electron/ipc-sender.test.ts electron/managed-updater.test.ts electron/quit-guard.test.ts electron/rollback-handoff.test.ts electron/update-count.test.ts electron/update-gate.test.ts electron/update-health.test.ts electron/update-marker.test.ts electron/update-remote.test.ts electron/updater-process.test.ts scripts/build-update-e2e.test.mjs scripts/installer-retention.test.mjs scripts/verify-installer-retention.test.mjs scripts/verify-release-promotion-identity.test.mjs scripts/verify-remote-release-assets.test.mjs scripts/verify-update-release.test.mjs",
     "test:find-in-page-native": "electron electron/find-in-page-native-fixture",
     "test": "vitest run",
     "preview": "node scripts/assert-root-install.mjs && vite preview --host 127.0.0.1 --port 4174",
@@ -155,6 +156,7 @@
   },
   "devDependencies": {
     "@electron/rebuild": "4.2.0",
+    "@noble/hashes": "^2.2.0",
     "@playwright/test": "1.58.2",
     "@testing-library/dom": "10.4.1",
     "@testing-library/react": "16.3.2",

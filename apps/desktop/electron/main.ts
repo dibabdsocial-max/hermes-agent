@@ -2699,6 +2699,7 @@ async function handOffManagedUpdateRollback(decision: UpdateHealthDecision) {
     } catch {
       // Best-effort cleanup of a launch copy that failed publisher verification.
     }
+
     rememberLog(`[managed-updates] rollback blocked: ${publisherVerification.error || 'publisher verification failed'}`)
 
     return false
