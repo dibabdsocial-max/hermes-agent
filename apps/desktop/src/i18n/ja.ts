@@ -2048,6 +2048,18 @@ export const ja = defineLocale({
   },
 
   updates: {
+    managed: {
+      checkingDetail: 'Hermes は検証済みのアップデートを確認しています。',
+      checkingLabel: 'アップデートを確認中…',
+      availableDetail: '検証済みのアップデートが見つかりました。ダウンロードを自動的に開始します。',
+      availableLabel: 'アップデートが見つかりました…',
+      downloadingDetail: 'Hermes はバックグラウンドでアップデートをダウンロードして検証しています。',
+      downloadingLabel: percent => (percent === null ? 'ダウンロード中…' : `ダウンロード中 ${percent}%`),
+      downloadedDetail: '検証が完了しました。Hermes を通常どおり終了すると自動的にインストールされます。',
+      downloadedLabel: 'アップデートをダウンロードしました',
+      errorDetail: 'バックグラウンドでアップデートをダウンロードできませんでした。後でもう一度試します。',
+      errorLabel: 'アップデートのダウンロードに失敗しました'
+    },
     stages: {
       idle: '準備中…',
       prepare: '準備中…',

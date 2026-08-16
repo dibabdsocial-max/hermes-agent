@@ -188,9 +188,15 @@ import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
 import { imageContextMenuItems } from './image-context-menu'
+import { isPrimaryWindowIpcSender } from './ipc-sender'
 import { createLinkTitleWindow, guardLinkTitleSession, readLinkTitleWindowTitle } from './link-title-window'
 import { ensureMainWindow } from './main-window-lifecycle'
-import { createManagedUpdater, shouldEnableManagedUpdates } from './managed-updater'
+import {
+  createManagedUpdater,
+  isManagedReleaseMetadata,
+  managedReleasePublisherNames,
+  shouldEnableManagedUpdates
+} from './managed-updater'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL } from './media-protocol'
 import {
   oauthGuardMayHardFail,
@@ -335,18 +341,11 @@ const APP_ROOT = app.getAppPath()
 const MANAGED_UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000
 const MANAGED_UPDATE_HEALTH_TIMEOUT_MS = 45_000
 
-// electron-builder writes app-update.yml only for a packaged distribution with
-// a configured publish provider. Its presence is the boundary between the new
-// prebuilt-package updater and the existing source/Git updater fallback.
-const MANAGED_UPDATES_ENABLED = shouldEnableManagedUpdates({
-  isPackaged: IS_PACKAGED,
-  platform: process.platform,
-  updateConfigExists: fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))
-})
-
 function readPackagedDesktopMetadata() {
   try {
     return JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')) as {
+      hermesManagedUpdateChannel?: unknown
+      hermesManagedUpdatePublisher?: unknown
       hermesUpdateE2EFailHealth?: boolean
       hermesUpdateHealthTimeoutMs?: number
       name?: string
@@ -357,6 +356,18 @@ function readPackagedDesktopMetadata() {
 }
 
 const PACKAGED_DESKTOP_METADATA = readPackagedDesktopMetadata()
+const MANAGED_UPDATE_PUBLISHERS = managedReleasePublisherNames(PACKAGED_DESKTOP_METADATA)
+
+// app-update.yml alone is not a distribution boundary: source-built `--dir`
+// packages and MSI artifacts may also contain publish metadata. Only the signed
+// NSIS release lane (plus its isolated E2E fixture) stamps this explicit marker,
+// keeping source/Git and MSI installations on their existing update paths.
+const MANAGED_UPDATES_ENABLED = shouldEnableManagedUpdates({
+  isPackaged: IS_PACKAGED,
+  managedRelease: isManagedReleaseMetadata(PACKAGED_DESKTOP_METADATA),
+  platform: process.platform,
+  updateConfigExists: fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))
+})
 
 const MANAGED_UPDATE_PACKAGE_NAME =
   typeof PACKAGED_DESKTOP_METADATA.name === 'string' &&
@@ -2677,9 +2688,25 @@ async function handOffManagedUpdateRollback(decision: UpdateHealthDecision) {
     return false
   }
 
+  const publisherVerification =
+    MANAGED_UPDATE_PACKAGE_NAME === 'hermes-update-e2e'
+      ? { ok: true }
+      : await managedUpdater.verifyPublisher(prepared.launchPath, MANAGED_UPDATE_PUBLISHERS)
+
+  if (!publisherVerification.ok) {
+    try {
+      fs.rmSync(prepared.launchPath, { force: true })
+    } catch {
+      // Best-effort cleanup of a launch copy that failed publisher verification.
+    }
+    rememberLog(`[managed-updates] rollback blocked: ${publisherVerification.error || 'publisher verification failed'}`)
+
+    return false
+  }
+
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(prepared.launchPath, ['/S', '--force-run', '--keep-shortcuts'], {
+      const child = spawn(prepared.launchPath, ['--updated', '/S', '--force-run'], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true
@@ -13954,7 +13981,13 @@ ipcMain.handle('hermes:version', async () => ({
   hermesRoot: resolveUpdateRoot()
 }))
 
-ipcMain.handle('hermes:updates:health:confirm', async () => {
+ipcMain.handle('hermes:updates:health:confirm', async event => {
+  if (!isPrimaryWindowIpcSender(event.sender, mainWindow)) {
+    rememberLog('[managed-updates] rejected startup health confirmation from a non-primary renderer')
+
+    return { error: 'Startup health confirmation is restricted to the primary window.', ok: false }
+  }
+
   if (SIMULATE_MANAGED_UPDATE_HEALTH_FAILURE) {
     rememberLog('[managed-updates] E2E candidate intentionally withheld startup health confirmation')
 
@@ -14492,6 +14525,11 @@ app.on('before-quit', event => {
   if (heldQuitForActiveWork(event)) {
     return
   }
+
+  // electron-updater installs a downloaded NSIS package from its app `quit`
+  // listener. Disarm that listener for source-update, rollback, and uninstall
+  // handoffs so two installers never mutate the desktop concurrently.
+  managedUpdater.setInstallOnAppQuit(!isQuittingForHandoff)
 
   if (!backendQuitTeardownDone) {
     event.preventDefault()

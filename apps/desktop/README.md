@@ -83,7 +83,7 @@ npm run dist:linux   # AppImage + deb + rpm
 npm run pack         # unpacked app under release/ (no installer)
 ```
 
-Windows NSIS builds use GitHub Releases as the managed-update feed. Packaged Desktop checks in the background, downloads verified updates, shows progress beside the lower-left profile controls, and installs silently on a normal quit. Each installer retains itself; a new version must complete renderer startup health before becoming known-good. A failed candidate is rolled back to the hash-verified previous installer and that exact immutable version is rejected so it cannot loop.
+Official signed Windows NSIS release builds use GitHub Releases as the managed-update feed. Packaged Desktop checks in the background, downloads verified updates, shows progress beside the lower-left profile controls, and installs silently on a normal quit. Each installer retains itself; a new version must complete renderer startup health before becoming known-good. A failed candidate is rolled back to the hash-verified previous installer and that exact immutable version is rejected so it cannot loop.
 
 Production Windows releases are built by the manual **Desktop Windows release** workflow (`.github/workflows/desktop-windows-release.yml`):
 

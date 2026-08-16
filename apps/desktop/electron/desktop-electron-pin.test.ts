@@ -32,6 +32,7 @@ import { test } from 'vitest'
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..')
 const DESKTOP_PKG = path.join(REPO_ROOT, 'apps', 'desktop', 'package.json')
 const ROOT_LOCK = path.join(REPO_ROOT, 'package-lock.json')
+const WINDOWS_RELEASE_WORKFLOW = path.join(REPO_ROOT, '.github', 'workflows', 'desktop-windows-release.yml')
 
 // An exact semver: digits.digits.digits with an optional prerelease/build tag,
 // but NO range operators (^ ~ > < = * x || spaces || -range).
@@ -82,16 +83,63 @@ test('electron dependency matches build.electronVersion', () => {
   )
 })
 
-test('Windows packaging keeps executable signing and resource editing enabled', () => {
+test('source packaging keeps electron-builder signing disabled while the release workflow opts in', () => {
   const pkg = desktopPkg()
   const build = (pkg.build ?? {}) as Record<string, unknown>
   const win = (build.win ?? {}) as Record<string, unknown>
 
   assert.equal(
     win.signAndEditExecutable,
-    true,
-    'build.win.signAndEditExecutable must stay true so the packaged Hermes.exe is signed before release verification'
+    false,
+    'source packaging must not fetch winCodeSign; scripts/set-exe-identity.mjs stamps the executable without admin symlink privileges'
   )
+
+  const workflow = fs.readFileSync(WINDOWS_RELEASE_WORKFLOW, 'utf8')
+
+  assert.match(
+    workflow,
+    /run builder[^\n]*--win nsis[^\n]*-c\.win\.signAndEditExecutable=true/,
+    'the signed NSIS release workflow must explicitly opt into electron-builder signing'
+  )
+})
+
+test('managed update release workflow marks its signed NSIS package explicitly', () => {
+  const workflow = fs.readFileSync(WINDOWS_RELEASE_WORKFLOW, 'utf8')
+
+  assert.match(
+    workflow,
+    /run builder[^\n]*--win nsis[^\n]*-c\.extraMetadata\.hermesManagedUpdateChannel=nsis/,
+    'only the signed NSIS release lane should mark a package as managed-update capable'
+  )
+  assert.match(workflow, /-c\.win\.publisherName=/, 'electron-updater must receive the certificate publisher')
+  assert.match(
+    workflow,
+    /-c\.extraMetadata\.hermesManagedUpdatePublisher=/,
+    'the rollback verifier must receive the same certificate publisher'
+  )
+})
+
+test('Windows signing credentials are scoped to the packaging step', () => {
+  const workflow = fs.readFileSync(WINDOWS_RELEASE_WORKFLOW, 'utf8')
+  const buildJob = workflow.slice(workflow.indexOf('  build-verify-publish:'))
+  const stepsIndex = buildJob.indexOf('    steps:')
+  const jobPreamble = buildJob.slice(0, stepsIndex)
+  const signingStep = buildJob.match(/ {6}- name: Build signed NSIS update artifacts[\s\S]*?(?=\n {6}- name:)/)?.[0]
+
+  assert.ok(signingStep, 'missing signed NSIS packaging step')
+  assert.doesNotMatch(jobPreamble, /WIN_CSC_(?:LINK|KEY_PASSWORD)/, 'signing secrets must not be job-level env')
+  assert.match(signingStep, /WIN_CSC_LINK: \$\{\{ secrets\.WIN_CSC_LINK \}\}/)
+  assert.match(signingStep, /WIN_CSC_KEY_PASSWORD: \$\{\{ secrets\.WIN_CSC_KEY_PASSWORD \}\}/)
+})
+
+test('Windows release gates fail immediately when any native command fails', () => {
+  const workflow = fs.readFileSync(WINDOWS_RELEASE_WORKFLOW, 'utf8')
+  const gateStep = workflow.match(/ {6}- name: Run Windows updater release gates[\s\S]*?(?=\n {6}- name:)/)?.[0]
+
+  assert.ok(gateStep, 'missing Windows updater release gate step')
+  assert.match(gateStep, /\$ErrorActionPreference = 'Stop'/)
+  assert.match(gateStep, /\$PSNativeCommandUseErrorActionPreference = \$true/)
+  assert.match(gateStep, /npm run build/, 'the application build must finish before signing secrets are exposed')
 })
 
 test('lockfile resolves the pinned electron', () => {

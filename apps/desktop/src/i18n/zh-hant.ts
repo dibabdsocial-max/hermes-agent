@@ -1988,6 +1988,18 @@ export const zhHant = defineLocale({
   },
 
   updates: {
+    managed: {
+      checkingDetail: 'Hermes 正在檢查已驗證的更新。',
+      checkingLabel: '正在檢查更新…',
+      availableDetail: '找到已驗證的更新，將自動開始下載。',
+      availableLabel: '找到更新…',
+      downloadingDetail: 'Hermes 正在背景下載並驗證更新。',
+      downloadingLabel: percent => (percent === null ? '正在下載…' : `正在下載 ${percent}%`),
+      downloadedDetail: '更新已驗證並準備就緒。Hermes 正常關閉時將自動安裝。',
+      downloadedLabel: '更新已下載',
+      errorDetail: '背景更新下載失敗。Hermes 稍後會再試。',
+      errorLabel: '更新下載失敗'
+    },
     stages: {
       idle: '準備中…',
       prepare: '準備中…',

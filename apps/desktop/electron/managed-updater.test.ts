@@ -3,13 +3,20 @@ import { EventEmitter } from 'node:events'
 
 import { afterEach, describe, test, vi } from 'vitest'
 
-import { createManagedUpdater, type ManagedUpdateSnapshot, shouldEnableManagedUpdates } from './managed-updater'
+import {
+  createManagedUpdater,
+  isManagedReleaseMetadata,
+  managedReleasePublisherNames,
+  type ManagedUpdateSnapshot,
+  shouldEnableManagedUpdates
+} from './managed-updater'
 
 class FakeAppUpdater extends EventEmitter {
   allowDowngrade = true
   autoDownload = false
   autoInstallOnAppQuit = false
   checkForUpdates = vi.fn(async () => null)
+  verifyUpdateCodeSignature = vi.fn(async () => null)
 }
 
 const services: Array<ReturnType<typeof createManagedUpdater>> = []
@@ -30,12 +37,72 @@ afterEach(() => {
 })
 
 describe('managed packaged updater', () => {
-  test('enables only packaged Windows builds with generated update configuration', () => {
-    assert.equal(shouldEnableManagedUpdates({ isPackaged: true, platform: 'win32', updateConfigExists: true }), true)
-    assert.equal(shouldEnableManagedUpdates({ isPackaged: true, platform: 'darwin', updateConfigExists: true }), false)
-    assert.equal(shouldEnableManagedUpdates({ isPackaged: true, platform: 'linux', updateConfigExists: true }), false)
-    assert.equal(shouldEnableManagedUpdates({ isPackaged: false, platform: 'win32', updateConfigExists: true }), false)
-    assert.equal(shouldEnableManagedUpdates({ isPackaged: true, platform: 'win32', updateConfigExists: false }), false)
+  test('recognizes only the explicit NSIS package metadata marker', () => {
+    assert.equal(isManagedReleaseMetadata({ hermesManagedUpdateChannel: 'nsis' }), true)
+    assert.equal(isManagedReleaseMetadata({ hermesManagedUpdateChannel: 'msi' }), false)
+    assert.equal(isManagedReleaseMetadata({ hermesManagedUpdateChannel: true }), false)
+    assert.equal(isManagedReleaseMetadata({}), false)
+    assert.equal(isManagedReleaseMetadata(null), false)
+  })
+
+  test('normalizes only explicit packaged publisher identities', () => {
+    assert.deepEqual(managedReleasePublisherNames({ hermesManagedUpdatePublisher: ' CN=Nous Research ' }), [
+      'CN=Nous Research'
+    ])
+    assert.deepEqual(
+      managedReleasePublisherNames({ hermesManagedUpdatePublisher: ['CN=Nous Research', ' Nous Research ', ''] }),
+      ['CN=Nous Research', 'Nous Research']
+    )
+    assert.deepEqual(managedReleasePublisherNames({ hermesManagedUpdatePublisher: true }), [])
+    assert.deepEqual(managedReleasePublisherNames(null), [])
+  })
+
+  test('enables only explicitly marked managed NSIS releases', () => {
+    assert.equal(
+      shouldEnableManagedUpdates({
+        isPackaged: true,
+        managedRelease: true,
+        platform: 'win32',
+        updateConfigExists: true
+      }),
+      true
+    )
+    assert.equal(
+      shouldEnableManagedUpdates({
+        isPackaged: true,
+        managedRelease: false,
+        platform: 'win32',
+        updateConfigExists: true
+      }),
+      false
+    )
+    assert.equal(
+      shouldEnableManagedUpdates({
+        isPackaged: true,
+        managedRelease: true,
+        platform: 'darwin',
+        updateConfigExists: true
+      }),
+      false
+    )
+    assert.equal(
+      shouldEnableManagedUpdates({
+        isPackaged: false,
+        managedRelease: true,
+        platform: 'win32',
+        updateConfigExists: true
+      }),
+      false
+    )
+    assert.equal(
+      shouldEnableManagedUpdates({
+        isPackaged: true,
+        managedRelease: true,
+        platform: 'win32',
+        updateConfigExists: false
+      }),
+      false
+    )
   })
 
   test('enables zero-click background download and install-on-normal-quit', async () => {
@@ -48,6 +115,33 @@ describe('managed packaged updater', () => {
     assert.equal(updater.allowDowngrade, false)
     assert.equal(updater.checkForUpdates.mock.calls.length, 1)
     assert.equal(service.getSnapshot().stage, 'checking')
+  })
+
+  test('can disarm install-on-quit for update and uninstall handoffs', async () => {
+    const { service, updater } = setup()
+
+    await service.start()
+    service.setInstallOnAppQuit(false)
+
+    assert.equal(updater.autoInstallOnAppQuit, false)
+
+    service.setInstallOnAppQuit(true)
+
+    assert.equal(updater.autoInstallOnAppQuit, true)
+  })
+
+  test('verifies a rollback launch copy against the packaged publisher identity', async () => {
+    const { service, updater } = setup()
+    const rollbackPath = 'C:/Temp/rollback.exe'
+
+    assert.deepEqual(await service.verifyPublisher(rollbackPath, ['CN=Nous Research']), { ok: true })
+    assert.deepEqual(updater.verifyUpdateCodeSignature.mock.calls, [[['CN=Nous Research'], rollbackPath]])
+
+    updater.verifyUpdateCodeSignature.mockResolvedValueOnce('signed by another publisher')
+    assert.deepEqual(await service.verifyPublisher(rollbackPath, ['CN=Nous Research']), {
+      error: 'Known-good installer publisher verification failed.',
+      ok: false
+    })
   })
 
   test('publishes package progress and the staged automatic-install state', async () => {

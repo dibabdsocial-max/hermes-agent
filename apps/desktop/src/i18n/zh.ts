@@ -2515,6 +2515,18 @@ export const zh: Translations = {
   },
 
   updates: {
+    managed: {
+      checkingDetail: 'Hermes 正在检查经过验证的更新。',
+      checkingLabel: '正在检查更新…',
+      availableDetail: '发现经过验证的更新，将自动开始下载。',
+      availableLabel: '发现更新…',
+      downloadingDetail: 'Hermes 正在后台下载并验证更新。',
+      downloadingLabel: percent => (percent === null ? '正在下载…' : `正在下载 ${percent}%`),
+      downloadedDetail: '更新已验证并准备就绪。Hermes 正常关闭时将自动安装。',
+      downloadedLabel: '更新已下载',
+      errorDetail: '后台更新下载失败。Hermes 稍后会重试。',
+      errorLabel: '更新下载失败'
+    },
     stages: {
       idle: '准备中…',
       prepare: '准备中…',

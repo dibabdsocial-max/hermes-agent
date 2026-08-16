@@ -54,6 +54,7 @@ export function makeE2EBuilderConfig(version, feedUrl, { failHealth = false } = 
       name: 'hermes-update-e2e',
       productName: 'Hermes Update E2E',
       version,
+      hermesManagedUpdateChannel: 'nsis',
       ...(failHealth
         ? {
             hermesUpdateE2EFailHealth: true,

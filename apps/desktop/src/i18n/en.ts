@@ -2329,6 +2329,18 @@ export const en: Translations = {
   },
 
   updates: {
+    managed: {
+      checkingDetail: 'Hermes is checking for a verified update.',
+      checkingLabel: 'Checking for update…',
+      availableDetail: 'A verified update was found. Download begins automatically.',
+      availableLabel: 'Update found…',
+      downloadingDetail: 'Hermes is downloading and verifying the update in the background.',
+      downloadingLabel: percent => (percent === null ? 'Downloading…' : `Downloading ${percent}%`),
+      downloadedDetail: 'Verified and ready. The update installs automatically when Hermes closes normally.',
+      downloadedLabel: 'Update downloaded',
+      errorDetail: 'The background update could not be downloaded. Hermes will try again later.',
+      errorLabel: 'Update download failed'
+    },
     stages: {
       idle: 'Getting ready…',
       prepare: 'Getting ready…',

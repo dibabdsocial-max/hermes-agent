@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { I18nProvider } from '@/i18n/context'
 import { $managedUpdate } from '@/store/updates'
 
 import { ManagedUpdateIndicator } from './managed-update-indicator'
@@ -40,5 +41,16 @@ describe('ManagedUpdateIndicator', () => {
     render(<ManagedUpdateIndicator />)
 
     expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Update download failed')
+  })
+
+  it('localizes the managed update status through the desktop i18n catalog', () => {
+    $managedUpdate.set({ percent: 42.3, stage: 'downloading', version: '0.18.0' })
+    render(
+      <I18nProvider configClient={null} initialLocale="zh">
+        <ManagedUpdateIndicator />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('正在下载 42%')
   })
 })

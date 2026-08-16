@@ -82,9 +82,6 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    env:
-      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
     steps:
       - name: Check out release commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -98,7 +95,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Validate release identity and signing inputs
+      - name: Validate release identity
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
@@ -114,9 +111,6 @@ jobs:
             throw "apps/desktop/package.json version $packageVersion does not match requested $env:EXPECTED_VERSION"
           }
 
-          if ([string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK) -or [string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD)) {
-            throw 'WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD must be configured in the desktop-release environment.'
-          }
 
           $tagCommit = git rev-parse --verify --end-of-options "$env:RELEASE_TAG^{commit}" 2>$null
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tagCommit)) {
@@ -130,14 +124,29 @@ jobs:
         run: npm ci
 
       - name: Run Windows updater release gates
+        shell: pwsh
         working-directory: apps/desktop
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run typecheck
           npm run lint
           npx vitest run --project electron electron/update-health.test.ts electron/managed-updater.test.ts scripts/verify-update-release.test.mjs
+          npm run build
 
       - name: Build signed NSIS update artifacts
-        run: npm --prefix apps/desktop run dist:win:nsis -- --publish never -c.win.signAndEditExecutable=true
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_CSC_PUBLISHER_NAME: ${{ vars.WIN_CSC_PUBLISHER_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ([string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK) -or [string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:WIN_CSC_PUBLISHER_NAME)) {
+            throw 'WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD, and WIN_CSC_PUBLISHER_NAME must be configured in the desktop-release environment.'
+          }
+          npm --prefix apps/desktop run builder -- --win nsis --x64 --publish never -c.win.signAndEditExecutable=true -c.extraMetadata.hermesManagedUpdateChannel=nsis "-c.win.publisherName=$env:WIN_CSC_PUBLISHER_NAME" "-c.extraMetadata.hermesManagedUpdatePublisher=$env:WIN_CSC_PUBLISHER_NAME"
 
       - name: Verify signatures and synchronized update metadata
         id: verify

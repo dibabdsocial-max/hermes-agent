@@ -278,7 +278,7 @@
         "nsis",
         "msi"
       ],
-      "signAndEditExecutable": true
+      "signAndEditExecutable": false
     },
     "linux": {
       "category": "Development",

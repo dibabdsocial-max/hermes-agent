@@ -12,6 +12,7 @@ describe('managed update E2E builder config', () => {
     assert.equal(config.executableName, 'HermesUpdateE2E')
     assert.deepEqual(config.protocols, [])
     assert.equal(config.extraMetadata.version, '0.17.100')
+    assert.equal(config.extraMetadata.hermesManagedUpdateChannel, 'nsis')
     assert.match(config.directories.output, /update-e2e[/\\]0\.17\.100$/)
     assert.deepEqual(config.win.target, ['nsis'])
     assert.equal(config.nsis.shortcutName, 'Hermes Update E2E')

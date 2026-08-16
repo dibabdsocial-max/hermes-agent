@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { scheduleAfterNextPaint, StartupHealthReporter } from './startup-health-reporter'
+import { failDesktopBoot, setDesktopBootStep } from './store/boot'
 
 describe('StartupHealthReporter', () => {
   it('uses two animation frames so one paint completes before reporting', () => {
@@ -53,6 +54,7 @@ describe('StartupHealthReporter', () => {
 
     render(
       <StartupHealthReporter
+        applicationReady
         reportHealthy={reportHealthy}
         scheduleAfterPaint={callback => {
           afterPaint = callback
@@ -82,6 +84,7 @@ describe('StartupHealthReporter', () => {
 
     const view = render(
       <StartupHealthReporter
+        applicationReady
         reportHealthy={reportHealthy}
         scheduleAfterPaint={callback => {
           afterPaint = callback
@@ -109,6 +112,7 @@ describe('StartupHealthReporter', () => {
 
     const view = render(
       <StartupHealthReporter
+        applicationReady
         scheduleAfterPaint={callback => {
           afterPaint = callback
 
@@ -124,5 +128,70 @@ describe('StartupHealthReporter', () => {
 
     view.unmount()
     vi.unstubAllGlobals()
+  })
+
+  it('waits for an explicit application-owned readiness milestone', async () => {
+    let afterPaint: (() => void) | undefined
+    const reportHealthy = vi.fn()
+
+    const scheduleAfterPaint = (callback: () => void) => {
+      afterPaint = callback
+
+      return () => {
+        afterPaint = undefined
+      }
+    }
+
+    const view = render(
+      <StartupHealthReporter
+        applicationReady={false}
+        reportHealthy={reportHealthy}
+        scheduleAfterPaint={scheduleAfterPaint}
+      >
+        <div>shell painted</div>
+      </StartupHealthReporter>
+    )
+
+    expect(afterPaint).toBeUndefined()
+    expect(reportHealthy).not.toHaveBeenCalled()
+
+    view.rerender(
+      <StartupHealthReporter applicationReady reportHealthy={reportHealthy} scheduleAfterPaint={scheduleAfterPaint}>
+        <div>controller ready</div>
+      </StartupHealthReporter>
+    )
+
+    expect(afterPaint).toBeTypeOf('function')
+    await act(async () => afterPaint?.())
+    expect(reportHealthy).toHaveBeenCalledOnce()
+  })
+
+  it('accepts a recoverable offline boot failure as application readiness', async () => {
+    setDesktopBootStep({ message: 'Starting', phase: 'renderer.init', progress: 25, running: true })
+    let afterPaint: (() => void) | undefined
+    const reportHealthy = vi.fn()
+
+    const view = render(
+      <StartupHealthReporter
+        reportHealthy={reportHealthy}
+        scheduleAfterPaint={callback => {
+          afterPaint = callback
+
+          return () => {
+            afterPaint = undefined
+          }
+        }}
+      >
+        <div>recovery shell</div>
+      </StartupHealthReporter>
+    )
+
+    expect(afterPaint).toBeUndefined()
+    act(() => failDesktopBoot('Gateway unavailable'))
+    await waitFor(() => expect(afterPaint).toBeTypeOf('function'))
+    await act(async () => afterPaint?.())
+
+    expect(reportHealthy).toHaveBeenCalledOnce()
+    view.unmount()
   })
 })

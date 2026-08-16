@@ -1962,6 +1962,18 @@ export interface Translations {
   }
 
   updates: {
+    managed: {
+      checkingDetail: string
+      checkingLabel: string
+      availableDetail: string
+      availableLabel: string
+      downloadingDetail: string
+      downloadingLabel: (percent: number | null) => string
+      downloadedDetail: string
+      downloadedLabel: string
+      errorDetail: string
+      errorLabel: string
+    }
     stages: Record<string, string>
     checking: string
     checkFailedTitle: string

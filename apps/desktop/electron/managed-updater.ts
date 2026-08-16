@@ -13,6 +13,7 @@ interface AppUpdaterLike {
   checkForUpdates: () => Promise<unknown>
   on: (event: UpdaterEvent, listener: (...args: any[]) => void) => unknown
   removeListener: (event: UpdaterEvent, listener: (...args: any[]) => void) => unknown
+  verifyUpdateCodeSignature?: (publisherNames: string[], installerPath: string) => Promise<string | null>
 }
 
 export type ManagedUpdateStage = 'available' | 'checking' | 'disabled' | 'downloaded' | 'downloading' | 'error' | 'idle'
@@ -34,18 +35,42 @@ interface ManagedUpdaterOptions {
 
 interface ManagedUpdateRuntime {
   isPackaged: boolean
+  managedRelease: boolean
   platform: string
   updateConfigExists: boolean
 }
 
 type SnapshotListener = (snapshot: ManagedUpdateSnapshot) => void
 
+export function isManagedReleaseMetadata(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { hermesManagedUpdateChannel?: unknown }).hermesManagedUpdateChannel === 'nsis'
+  )
+}
+
+export function managedReleasePublisherNames(value: unknown): string[] {
+  if (!value || typeof value !== 'object') {
+    return []
+  }
+
+  const publishers = (value as { hermesManagedUpdatePublisher?: unknown }).hermesManagedUpdatePublisher
+  const values = Array.isArray(publishers) ? publishers : [publishers]
+
+  return values
+    .filter((publisher): publisher is string => typeof publisher === 'string')
+    .map(publisher => publisher.trim())
+    .filter(Boolean)
+}
+
 export function shouldEnableManagedUpdates({
   isPackaged,
+  managedRelease,
   platform,
   updateConfigExists
 }: ManagedUpdateRuntime): boolean {
-  return isPackaged && platform === 'win32' && updateConfigExists
+  return isPackaged && managedRelease && platform === 'win32' && updateConfigExists
 }
 
 function versionFrom(value: unknown): string | undefined {
@@ -191,6 +216,26 @@ export function createManagedUpdater({
       started = false
     },
     getSnapshot: () => snapshot,
+    setInstallOnAppQuit(installOnQuit: boolean) {
+      updater.autoInstallOnAppQuit = enabled && installOnQuit
+    },
+    async verifyPublisher(installerPath: string, publisherNames: string[]) {
+      const verifier = updater.verifyUpdateCodeSignature
+
+      if (!enabled || !installerPath || publisherNames.length === 0 || typeof verifier !== 'function') {
+        return { error: 'Known-good installer publisher verification is unavailable.', ok: false }
+      }
+
+      try {
+        const verificationError = await verifier(publisherNames, installerPath)
+
+        return verificationError === null
+          ? { ok: true }
+          : { error: 'Known-good installer publisher verification failed.', ok: false }
+      } catch {
+        return { error: 'Known-good installer publisher verification failed.', ok: false }
+      }
+    },
     async start() {
       if (!enabled || started) {
         return

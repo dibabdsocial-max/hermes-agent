@@ -1854,6 +1854,18 @@ export const ar = defineLocale({
     }
   },
   updates: {
+    managed: {
+      checkingDetail: 'يتحقق Hermes من وجود تحديث موثّق.',
+      checkingLabel: 'جارٍ البحث عن تحديث…',
+      availableDetail: 'تم العثور على تحديث موثّق، وسيبدأ تنزيله تلقائيًا.',
+      availableLabel: 'تم العثور على تحديث…',
+      downloadingDetail: 'ينزّل Hermes التحديث ويتحقق منه في الخلفية.',
+      downloadingLabel: percent => (percent === null ? 'جارٍ التنزيل…' : `جارٍ التنزيل ${percent}%`),
+      downloadedDetail: 'تم التحقق من التحديث وأصبح جاهزًا. سيُثبّت تلقائيًا عند إغلاق Hermes بصورة طبيعية.',
+      downloadedLabel: 'تم تنزيل التحديث',
+      errorDetail: 'تعذر تنزيل التحديث في الخلفية. سيحاول Hermes مرة أخرى لاحقًا.',
+      errorLabel: 'فشل تنزيل التحديث'
+    },
     stages: {
       idle: 'جار التحضير...',
       prepare: 'جار التحضير...',

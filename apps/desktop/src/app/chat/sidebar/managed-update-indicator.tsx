@@ -3,6 +3,8 @@ import { useStore } from '@nanostores/react'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { DesktopManagedUpdateSnapshot } from '@/global'
+import { useI18n } from '@/i18n/context'
+import type { Translations } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import { $managedUpdate } from '@/store/updates'
 
@@ -15,7 +17,8 @@ interface ManagedUpdatePresentation {
 }
 
 export function managedUpdatePresentation(
-  snapshot: DesktopManagedUpdateSnapshot | null
+  snapshot: DesktopManagedUpdateSnapshot | null,
+  copy: Translations['updates']['managed']
 ): ManagedUpdatePresentation | null {
   if (!snapshot || snapshot.stage === 'disabled' || snapshot.stage === 'idle') {
     return null
@@ -23,9 +26,9 @@ export function managedUpdatePresentation(
 
   if (snapshot.stage === 'checking') {
     return {
-      detail: 'Hermes is checking for a verified update.',
+      detail: copy.checkingDetail,
       icon: 'sync',
-      label: 'Checking for update…',
+      label: copy.checkingLabel,
       spinning: true,
       tone: 'muted'
     }
@@ -33,9 +36,9 @@ export function managedUpdatePresentation(
 
   if (snapshot.stage === 'available') {
     return {
-      detail: 'A verified update was found. Download begins automatically.',
+      detail: copy.availableDetail,
       icon: 'cloud-download',
-      label: 'Update found…',
+      label: copy.availableLabel,
       spinning: true,
       tone: 'muted'
     }
@@ -45,9 +48,9 @@ export function managedUpdatePresentation(
     const percent = snapshot.percent === null ? null : Math.round(snapshot.percent)
 
     return {
-      detail: 'Hermes is downloading and verifying the update in the background.',
+      detail: copy.downloadingDetail,
       icon: 'cloud-download',
-      label: percent === null ? 'Downloading…' : `Downloading ${percent}%`,
+      label: copy.downloadingLabel(percent),
       spinning: false,
       tone: 'muted'
     }
@@ -55,26 +58,27 @@ export function managedUpdatePresentation(
 
   if (snapshot.stage === 'downloaded') {
     return {
-      detail: 'Verified and ready. The update installs automatically when Hermes closes normally.',
+      detail: copy.downloadedDetail,
       icon: 'check',
-      label: 'Update downloaded',
+      label: copy.downloadedLabel,
       spinning: false,
       tone: 'ready'
     }
   }
 
   return {
-    detail: 'The background update could not be downloaded. Hermes will try again later.',
+    detail: copy.errorDetail,
     icon: 'error',
-    label: 'Update download failed',
+    label: copy.errorLabel,
     spinning: false,
     tone: 'error'
   }
 }
 
 export function ManagedUpdateIndicator() {
+  const { t } = useI18n()
   const snapshot = useStore($managedUpdate)
-  const presentation = managedUpdatePresentation(snapshot)
+  const presentation = managedUpdatePresentation(snapshot, t.updates.managed)
 
   if (!presentation) {
     return null
